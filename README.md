@@ -1,4 +1,4 @@
-# xone for Steam Deck ? experimental
+# xone for Steam Deck (experimental)
 
 This branch is MaxwellMetzner's independent, AI-assisted driver experiment. It builds on [dlundqvist/xone at 80d3cfa](https://github.com/dlundqvist/xone/tree/80d3cfa58ecef6324110281f17b01abd40393601), derived from [medusalix/xone](https://github.com/medusalix/xone). It is unaffiliated with those maintainers or Valve. Keep reports and changes in this fork. No upstream pull request is planned.
 
