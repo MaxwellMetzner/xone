@@ -8,7 +8,14 @@ typedef unsigned short u16;
 typedef int pm_message_t;
 struct firmware { int unused; };
 struct usb_device { int state; };
-enum point { NONE, REQUEST, UPLOAD, SUBMISSION, RADIO, COMPLETION };
+#define USB_STATE_CONFIGURED 7
+#define USB_STATE_NOTATTACHED 0
+#define READ_ONCE(x) (x)
+static struct usb_device device;
+static int retry_sleeps, stale_uploads, detach_upload, detach_sleep;
+static int success_at;
+
+enum point { NONE, REQUEST, UPLOAD, SUBMISSION, RADIO, COMPLETION, BACKOFF };
 enum action { DISCONNECT, RESET, RESET_RESUME, SUSPEND };
 static enum point stop;
 static int position, request_error, upload_error, radio_error;
@@ -69,7 +76,23 @@ static int upload(void)
 {
 	downloads++;
 	checkpoint(UPLOAD);
-	return upload_error;
+	if (device.state == USB_STATE_NOTATTACHED) {
+		stale_uploads++;
+		return -ENODEV;
+	}
+	if (downloads == detach_upload)
+		device.state = USB_STATE_NOTATTACHED;
+	return downloads == success_at ? 0 : upload_error;
+}
+
+static void retry_delay(int seconds)
+{
+	assert(seconds == 1);
+	retry_sleeps++;
+	if (retry_sleeps == position)
+		checkpoint(BACKOFF);
+	if (retry_sleeps == detach_sleep)
+		device.state = USB_STATE_NOTATTACHED;
 }
 
 static int radio(void)
@@ -103,12 +126,11 @@ static int radio(void)
 #define xone_dongle_toggle_pairing(d,v) ((d)->pairing = (v), 0)
 #define xone_dongle_power_off_clients(...) 0
 #define xone_mt76_suspend_radio(...) (++suspended, 0)
-#define ssleep(...) ((void)0)
+#define ssleep(s) retry_delay(s)
 #define cmpxchg(p,o,n) __sync_val_compare_and_swap(p,o,n)
 #define device_wakeup_enable(...) ((void)0)
 #define device_remove_groups(...) ((void)0)
 #define usb_set_intfdata(...) ((void)0)
-#define USB_STATE_NOTATTACHED 1
 #define drain_workqueue(...) ((void)0)
 #define bitmap_zero(...) ((void)0)
 #define atomic_set(p,v) (*(p)=(v))

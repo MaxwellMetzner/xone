@@ -1471,12 +1471,27 @@ static void xone_dongle_fw_load(struct work_struct *work)
 	}
 	dev_dbg(mt->dev, "%s: firmware requested successfully\n", __func__);
 
-
+	/*
+	 * Disconnect waits for this worker. A detached USB device cannot
+	 * return, even if another one appears on the same port. Check on
+	 * both sides of the upload, including after a retry delay.
+	 */
 	for (int i = 0; i < 5; ++i) {
+		if (i)
+			ssleep(1);
+		if (READ_ONCE(mt->udev->state) == USB_STATE_NOTATTACHED) {
+			err = -ENODEV;
+			break;
+		}
+
 		err = xone_mt76_load_firmware(mt, fw);
+		if (READ_ONCE(mt->udev->state) == USB_STATE_NOTATTACHED) {
+			if (!err)
+				err = -ENODEV;
+			break;
+		}
 		if (!err)
 			break;
-		ssleep(1);
 	}
 	release_firmware(fw);
 	if (err) {

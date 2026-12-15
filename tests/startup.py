@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Compare firmware failure and teardown against the first input lifetime fix."""
+"""Compare firmware worker teardown across the USB lifetime fixes."""
 
 import argparse
 from pathlib import Path
@@ -10,7 +10,7 @@ root = Path(__file__).resolve().parents[1]
 parent = "a488d2e06c8ac29d28480abaeb0a2e22b3c732c6"
 
 
-def build(source, baseline, folder, flags):
+def build(source, baseline, folder, flags, legacy=True):
     def section(first, last):
         start = source.index(first)
         return source[start : source.index(last, start)]
@@ -33,7 +33,7 @@ def build(source, baseline, folder, flags):
         "static int xone_dongle_pre_reset(", "static const struct usb_device_id"
     )
     code += (root / "tests/startup.c").read_text()
-    binary = folder / ("parent" if baseline else "candidate")
+    binary = folder / ("parent" if baseline else "partial" if legacy else "candidate")
     subprocess.run(
         [
             "cc",
@@ -42,7 +42,9 @@ def build(source, baseline, folder, flags):
             "-Werror",
             "-pthread",
             "-DTEST_WORKER",
+            f'-DVARIANT="{binary.name}"',
             f"-DBASELINE={int(baseline)}",
+            f"-DLEGACY={int(legacy)}",
             *flags,
             "-x",
             "c",
@@ -74,4 +76,10 @@ with tempfile.TemporaryDirectory() as work:
         ["git", "show", parent + ":transport/dongle.c"], cwd=root, text=True
     )
     build(source, True, Path(work), flags)
-    build((root / "transport/dongle.c").read_text(), False, Path(work), flags)
+    partial = subprocess.check_output(
+        ["git", "show", "993385c4ec93f8e1cf81f7e1aa64de4d975480ea:transport/dongle.c"],
+        cwd=root,
+        text=True,
+    )
+    build(partial, False, Path(work), flags)
+    build((root / "transport/dongle.c").read_text(), False, Path(work), flags, False)

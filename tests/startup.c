@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-static struct usb_device device = { USB_STATE_NOTATTACHED };
-
 static struct xone_dongle *setup(struct usb_interface *intf)
 {
 	struct xone_dongle *d = &intf->data;
@@ -9,6 +7,8 @@ static struct xone_dongle *setup(struct usb_interface *intf)
 	assert(!live && !coherent && !running && !queued && !stranded);
 	memset(intf, 0, sizeof(*intf));
 	d->product = 0x02e6;
+	device.state = USB_STATE_CONFIGURED;
+	retry_sleeps = stale_uploads = detach_upload = detach_sleep = success_at = 0;
 	d->mt.udev = &device;
 	stop = NONE;
 	allocations = buffers = submissions = 0;
@@ -28,6 +28,7 @@ static void dispatch(struct xone_dongle *d)
 
 static void teardown(struct usb_interface *intf)
 {
+	device.state = USB_STATE_NOTATTACHED;
 	xone_dongle_disconnect(intf);
 	assert(!running && !queued && !live && !coherent && !stranded);
 }
@@ -163,7 +164,98 @@ static void cycles(void)
 	}
 	assert(queued && !live && !coherent);
 	teardown(&intf);
-	printf("%s: 96 reset cycles passed\n", BASELINE ? "parent" : "candidate");
+	printf("%s: 96 reset cycles passed\n", VARIANT);
+}
+
+/* Change only the old USB object's state. A replacement has its own worker. */
+static void retry_cases(void)
+{
+	struct usb_interface intf;
+	struct xone_dongle *d;
+	int stale = 0, waits = 0;
+
+	for (int i = 0; i <= 5; i++) {
+		d = setup(&intf);
+		if (i)
+			detach_upload = i;
+		else
+			device.state = USB_STATE_NOTATTACHED;
+		upload_error = -EREMOTEIO;
+		dispatch(d);
+		assert(downloads == (LEGACY ? 5 : i));
+		assert(retry_sleeps == (LEGACY ? 5 : (i ? i - 1 : 0)));
+		assert(stale_uploads == (LEGACY ? 5 - i : 0));
+		assert(d->fw_state == XONE_DONGLE_FW_STATE_ERROR);
+		assert(releases == 1 && !radio_calls && !submissions && !d->pairing);
+		stale += stale_uploads;
+		teardown(&intf);
+	}
+
+	for (int i = 1; i <= 4; i++) {
+		d = setup(&intf);
+		detach_sleep = i;
+		upload_error = -EREMOTEIO;
+		dispatch(d);
+		assert(downloads == (LEGACY ? 5 : i));
+		assert(retry_sleeps == (LEGACY ? 5 : i));
+		assert(stale_uploads == (LEGACY ? 5 - i : 0));
+		assert(d->fw_state == XONE_DONGLE_FW_STATE_ERROR);
+		assert(releases == 1 && !radio_calls && !submissions && !d->pairing);
+		stale += stale_uploads;
+		waits += retry_sleeps - i;
+		teardown(&intf);
+	}
+
+	/* A success racing disconnect must not start the radio on a lost device. */
+	d = setup(&intf);
+	detach_upload = 1;
+	dispatch(d);
+	assert(releases == 1 && downloads == 1 && !retry_sleeps);
+	assert(radio_calls == LEGACY && submissions == (LEGACY ? 24 : 0));
+	assert(d->pairing == LEGACY);
+	assert(d->fw_state == (LEGACY ? XONE_DONGLE_FW_STATE_READY :
+			      XONE_DONGLE_FW_STATE_ERROR));
+	teardown(&intf);
+
+	/* Attached devices keep all five chances, even on transient -ENODEV. */
+	for (int i = 0; i <= 5; i++) {
+		d = setup(&intf);
+		upload_error = -ENODEV;
+		success_at = i;
+		dispatch(d);
+		assert(downloads == (i ? i : 5));
+		assert(retry_sleeps == (i ? i - 1 : LEGACY ? 5 : 4));
+		assert(releases == 1 && !stale_uploads && radio_calls == !!i);
+		assert(d->pairing == !!i && submissions == (i ? 24 : 0));
+		teardown(&intf);
+	}
+
+	printf("%s: 17 firmware cases, %d uploads started after detach, "
+	       "%d extra sleeps for disconnects during backoff\n",
+	       VARIANT, stale, waits);
+}
+
+/* Disconnect runs on the main thread with the worker paused in ssleep. */
+static void disconnect_during_retry(void)
+{
+	for (int i = 1; i <= 4; i++) {
+		struct usb_interface intf;
+		struct xone_dongle *d = setup(&intf);
+
+		upload_error = -EREMOTEIO;
+		position = i;
+		stop = BACKOFF;
+		running = true;
+		assert(!pthread_create(&worker, NULL, run_at_gate, d));
+		assert(!sem_wait(&paused));
+		assert(downloads == i && retry_sleeps == i);
+		teardown(&intf);
+		assert(stop == NONE && releases == 1 && !radio_calls);
+		assert(!submissions && !d->pairing);
+		assert(stale_uploads == (LEGACY ? 5 - i : 0));
+		assert(retry_sleeps == (LEGACY ? 5 : i));
+	}
+	printf("%s: 4 disconnects during retry passed\n", VARIANT);
 }
 
 int main(void)
@@ -182,7 +274,7 @@ int main(void)
 		}
 	}
 	printf("%s: %d failed startups, %d still active on suspend (%d requests)\n",
-	       BASELINE ? "parent" : "candidate", cases, pending, inflight);
+	       VARIANT, cases, pending, inflight);
 	assert(cases == 76 && pending == (BASELINE ? 71 : 0));
 	assert(inflight == (BASELINE ? 876 : 0));
 	for (int action = DISCONNECT; action <= SUSPEND; action++) {
@@ -198,8 +290,10 @@ int main(void)
 		}
 	}
 	printf("%s: %d interleavings, %d reached drain during submission\n",
-	       BASELINE ? "parent" : "candidate", races, windows);
+	       VARIANT, races, windows);
 	assert(races == 408 && windows == (BASELINE ? 96 : 0));
 	cycles();
+	retry_cases();
+	disconnect_during_retry();
 	assert(!sem_destroy(&paused) && !sem_destroy(&proceed));
 }
