@@ -34,7 +34,7 @@ static int exercise(enum scenario mode, int n)
 			err = xone_dongle_resume(&intf);
 			assert(err == (mode == RESUME ? -EPROTO : 0));
 			if (!STOCK && mode == RESUME)
-				assert(d->urbs_in_idle.count == 25 - n);
+				assert(d->urbs_in_idle.count == 24);
 		} else if (mode == REQUEUE) {
 			fail_submit = 25;
 			giveback(d->urbs_in_busy.entries[n - 1], 0);

@@ -10,7 +10,6 @@ struct firmware { int unused; };
 struct usb_device { int state; };
 #define USB_STATE_CONFIGURED 7
 #define USB_STATE_NOTATTACHED 0
-#define READ_ONCE(x) (x)
 static struct usb_device device;
 static int retry_sleeps, stale_uploads, detach_upload, detach_sleep;
 static int success_at;

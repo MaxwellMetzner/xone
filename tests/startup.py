@@ -18,6 +18,21 @@ def build(source, baseline, folder, flags, legacy=True):
     code = section("enum xone_dongle_fw_state {", "struct xone_dongle_skb_cb")
     code += (root / "tests/usb_model.h").read_text()
     code += (root / "tests/startup.h").read_text()
+    if not legacy:
+        code += """
+static int resumes, resume_errno;
+static struct xone_dongle *pending_event, *lose_reads;
+static void flush_events(void);
+static int resume_radio(struct xone_mt76 *mt);
+#undef flush_workqueue
+#define flush_workqueue(...) flush_events()
+#undef xone_mt76_resume_radio
+#define xone_mt76_resume_radio(mt) resume_radio(mt)
+"""
+        code += section(
+            "static int xone_dongle_submit_out(",
+            "static int xone_dongle_submit_buffer(",
+        )
     code += section(
         "static int xone_dongle_submit_in(", "static void xone_dongle_complete_out("
     )
@@ -41,6 +56,8 @@ def build(source, baseline, folder, flags, legacy=True):
             "-Wall",
             "-Werror",
             "-pthread",
+            "-I",
+            root / "tests",
             "-DTEST_WORKER",
             f'-DVARIANT="{binary.name}"',
             f"-DBASELINE={int(baseline)}",

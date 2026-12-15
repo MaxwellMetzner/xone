@@ -38,16 +38,27 @@ struct xone_dongle {
 #ifdef TEST_WORKER
 	struct work_struct load_fw_work;
 	int client_count, pairing_scan_idx, last_wlan_rx;
-	bool pairing;
 	unsigned short product;
 #endif
 	struct usb_anchor urbs_in_busy, urbs_in_idle, urbs_out_busy, urbs_out_idle;
 	struct xone_mt76 mt;
+	bool pairing, out_lock;
 	enum xone_dongle_fw_state fw_state;
 	struct xone_dongle_client *clients[1];
 };
 struct usb_interface { struct xone_dongle data; };
 
+#define READ_ONCE(x) (x)
+#define WRITE_ONCE(x, v) ((x) = (v))
+#define spin_lock_irqsave(l, flags) do { \
+	assert(!*(l)); *(l) = true; (flags) = 1; \
+} while (0)
+#define spin_unlock_irqrestore(l, flags) do { \
+	assert(*(l) && (flags)); *(l) = false; \
+} while (0)
+#define mutex_lock(...) ((void)0)
+#define mutex_unlock(...) ((void)0)
+#define usb_anchor_empty(a) (!(a)->count)
 #define GFP_KERNEL 0
 #define GFP_ATOMIC 1
 #define XONE_DONGLE_NUM_IN_URBS 12
@@ -72,7 +83,7 @@ struct usb_interface { struct xone_dongle data; };
 #define usb_rcvbulkpipe(d, e) (e)
 
 static int allocations, buffers, submissions, fail_urb, fail_buffer, fail_submit;
-static int live, coherent, stranded, immediate;
+static int live, coherent, stranded, immediate, shutdowns;
 
 static struct urb *usb_alloc_urb(int packets, gfp_t flags)
 {
@@ -135,7 +146,9 @@ static void usb_unanchor_urb(struct urb *u)
 	while (i < a->count && a->entries[i] != u)
 		i++;
 	assert(i < a->count);
-	a->entries[i] = a->entries[--a->count];
+	a->count--;
+	for (; i < a->count; i++)
+		a->entries[i] = a->entries[i + 1];
 	u->anchor = NULL;
 	usb_free_urb(u);
 }
@@ -144,7 +157,8 @@ static struct urb *usb_get_from_anchor(struct usb_anchor *a)
 {
 	if (!a->count)
 		return NULL;
-	struct urb *u = a->entries[a->count - 1];
+	/* usb_get_from_anchor returns the oldest request. */
+	struct urb *u = a->entries[0];
 	u->refs++;
 	usb_unanchor_urb(u);
 	return u;
@@ -168,8 +182,11 @@ static int usb_submit_urb(struct urb *u, gfp_t flags)
 		return -EPROTO;
 	u->flying = true;
 	u->refs++;
-	if (immediate == submissions)
+	if (immediate == submissions || shutdowns > 0) {
+		if (shutdowns)
+			shutdowns--;
 		giveback(u, -ESHUTDOWN);
+	}
 	return 0;
 }
 
@@ -185,7 +202,8 @@ static void usb_kill_anchored_urbs(struct usb_anchor *a)
 		/* No completion can unanchor this request. Count and reclaim
 		 * it for test isolation instead of spinning like the kernel. */
 		stranded++;
-		u = usb_get_from_anchor(a);
+		u->refs++;
+		usb_unanchor_urb(u);
 		if (u->transfer_buffer)
 			usb_free_coherent(u->dev, u->transfer_buffer_length,
 					  u->transfer_buffer, u->transfer_dma);

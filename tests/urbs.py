@@ -32,6 +32,10 @@ static int handshakes, radio_calls, resume_error;
     code += section(
         "static int xone_dongle_init_urbs_in(", "static int xone_dongle_init_urbs_out("
     )
+    if "static void xone_dongle_stop_events(" in source:
+        code += section(
+            "static void xone_dongle_stop_events(", "static int xone_dongle_suspend("
+        )
     code += section("static int xone_dongle_resume(", "#if LINUX_VERSION_CODE")
     code += section("static void xone_dongle_destroy(", "static int xone_dongle_probe(")
     test = "normal_resume.c" if audit else "urbs.c"

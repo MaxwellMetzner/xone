@@ -35,6 +35,18 @@ static void audit(int position, int radio_errno, int early)
 	       position, radio_errno, early, ret, submissions - 24, active,
 	       d->urbs_in_busy.count - active, d->urbs_in_idle.count,
 	       d->fw_state == XONE_DONGLE_FW_STATE_READY);
+
+	if (!STOCK && ret) {
+		assert(!active && !d->urbs_in_busy.count);
+		assert(d->urbs_in_idle.count == 24);
+		assert(d->fw_state != XONE_DONGLE_FW_STATE_READY);
+		assert(!handshakes && !stranded);
+		resume_error = 0;
+		assert(!xone_dongle_resume(&intf));
+		assert(d->fw_state == XONE_DONGLE_FW_STATE_READY);
+		assert(d->urbs_in_busy.count == 24 && !d->urbs_in_idle.count);
+		assert(handshakes == 1);
+	}
 	xone_dongle_destroy(d);
 	assert(!live && !coherent);
 }

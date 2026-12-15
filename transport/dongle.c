@@ -58,6 +58,7 @@ enum xone_dongle_fw_state {
 	XONE_DONGLE_FW_STATE_PENDING,
 	XONE_DONGLE_FW_STATE_STOP_LOADING,
 	XONE_DONGLE_FW_STATE_ERROR,
+	XONE_DONGLE_FW_STATE_RESUME_FAILED,
 	XONE_DONGLE_FW_STATE_READY,
 };
 
@@ -107,6 +108,8 @@ struct xone_dongle {
 	struct usb_anchor urbs_in_busy;
 	struct usb_anchor urbs_out_idle;
 	struct usb_anchor urbs_out_busy;
+	/* Serialize OUT submission against a failed resume. */
+	spinlock_t out_lock;
 
 	/* serializes pairing changes */
 	struct mutex pairing_lock;
@@ -228,6 +231,24 @@ static int xone_dongle_get_buffer(struct gip_adapter *adap,
 	return 0;
 }
 
+static int xone_dongle_submit_out(struct xone_dongle *dongle, struct urb *urb)
+{
+	unsigned long flags;
+	int err = -EHOSTDOWN;
+
+	/* Do not let failed resume drain an anchored but unsubmitted URB. */
+	spin_lock_irqsave(&dongle->out_lock, flags);
+	if (READ_ONCE(dongle->fw_state) != XONE_DONGLE_FW_STATE_RESUME_FAILED) {
+		usb_anchor_urb(urb, &dongle->urbs_out_busy);
+		err = usb_submit_urb(urb, GFP_ATOMIC);
+		if (err)
+			usb_unanchor_urb(urb);
+	}
+	spin_unlock_irqrestore(&dongle->out_lock, flags);
+
+	return err;
+}
+
 static int xone_dongle_submit_buffer(struct gip_adapter *adap,
 				     struct gip_adapter_buffer *buf)
 {
@@ -251,13 +272,10 @@ static int xone_dongle_submit_buffer(struct gip_adapter *adap,
 	urb->context = skb;
 	urb->transfer_buffer = skb->data;
 	urb->transfer_buffer_length = skb->len;
-	usb_anchor_urb(urb, &client->dongle->urbs_out_busy);
 
-	err = usb_submit_urb(urb, GFP_ATOMIC);
+	err = xone_dongle_submit_out(client->dongle, urb);
 	if (!err)
 		goto out;
-
-	usb_unanchor_urb(urb);
 
 err_release:
 	usb_anchor_urb(urb, &client->dongle->urbs_out_idle);
@@ -291,6 +309,11 @@ static int xone_dongle_pairing_handler(struct xone_dongle *dongle, bool enable,
 	int err = 0;
 
 	mutex_lock(&dongle->pairing_lock);
+
+	if (READ_ONCE(dongle->fw_state) == XONE_DONGLE_FW_STATE_RESUME_FAILED) {
+		err = -EHOSTDOWN;
+		goto err_unlock;
+	}
 
 	/* pairing is already enabled/disabled */
 	if (dongle->pairing == enable)
@@ -486,7 +509,7 @@ static ssize_t poweroff_store(struct device *dev, struct device_attribute *attr,
 	if (count > 3)
 		return -E2BIG;
 
-	if (dongle->fw_state != XONE_DONGLE_FW_STATE_READY)
+	if (READ_ONCE(dongle->fw_state) != XONE_DONGLE_FW_STATE_READY)
 		return -ENODEV;
 
 	err = kstrtoint(buf, 10, &val);
@@ -646,7 +669,7 @@ static void xone_dongle_handshake_check(struct work_struct *work)
 	bool has_next = false;
 	int i;
 
-	if (dongle->fw_state != XONE_DONGLE_FW_STATE_READY)
+	if (READ_ONCE(dongle->fw_state) != XONE_DONGLE_FW_STATE_READY)
 		return;
 
 	for (i = 0; i < XONE_DONGLE_MAX_CLIENTS; i++) {
@@ -873,7 +896,7 @@ static void xone_dongle_handle_event(struct work_struct *work)
 	int err = 0;
 
 	/* Do not process events when firmware is not ready */
-	if (evt->dongle->fw_state < XONE_DONGLE_FW_STATE_READY) {
+	if (READ_ONCE(evt->dongle->fw_state) < XONE_DONGLE_FW_STATE_READY) {
 		pr_debug("%s: firmware not loaded yet", __func__);
 		goto handle_event_free;
 	}
@@ -1685,6 +1708,7 @@ static int xone_dongle_probe(struct usb_interface *intf,
 	INIT_DELAYED_WORK(&dongle->handshake_work, xone_dongle_handshake_check);
 	INIT_WORK(&dongle->load_fw_work, xone_dongle_fw_load);
 	spin_lock_init(&dongle->clients_lock);
+	spin_lock_init(&dongle->out_lock);
 	init_waitqueue_head(&dongle->disconnect_wait);
 
 	/*
@@ -1741,6 +1765,14 @@ static void xone_dongle_disconnect(struct usb_interface *intf)
 	usb_set_intfdata(intf, NULL);
 }
 
+static void xone_dongle_stop_events(struct xone_dongle *dongle)
+{
+	usb_kill_anchored_urbs(&dongle->urbs_in_busy);
+	/* pending events may still need the OUT URBs */
+	flush_workqueue(dongle->event_wq);
+	cancel_delayed_work_sync(&dongle->handshake_work);
+}
+
 static int xone_dongle_suspend(struct usb_interface *intf, pm_message_t message)
 {
 	struct xone_dongle *dongle = usb_get_intfdata(intf);
@@ -1767,10 +1799,7 @@ static int xone_dongle_suspend(struct usb_interface *intf, pm_message_t message)
 		dev_err(dongle->mt.dev, "%s: power off failed: %d\n",
 			__func__, err);
 
-	usb_kill_anchored_urbs(&dongle->urbs_in_busy);
-	/* pending events may still need the OUT URBs */
-	flush_workqueue(dongle->event_wq);
-	cancel_delayed_work_sync(&dongle->handshake_work);
+	xone_dongle_stop_events(dongle);
 	usb_kill_anchored_urbs(&dongle->urbs_out_busy);
 	cancel_delayed_work_sync(&dongle->pairing_work);
 	cancel_delayed_work_sync(&dongle->pairing_scan_work);
@@ -1781,7 +1810,10 @@ static int xone_dongle_suspend(struct usb_interface *intf, pm_message_t message)
 static int xone_dongle_resume(struct usb_interface *intf)
 {
 	struct xone_dongle *dongle = usb_get_intfdata(intf);
+	unsigned long flags;
 	struct urb *urb;
+	/* Two input endpoints. Allow one extra pass for early completions. */
+	int budget = 2 * (2 * XONE_DONGLE_NUM_IN_URBS);
 	int err;
 
 	/* suspend stopped the firmware load before it touched the chip */
@@ -1792,28 +1824,63 @@ static int xone_dongle_resume(struct usb_interface *intf)
 		return 0;
 	}
 
-	if (dongle->fw_state != XONE_DONGLE_FW_STATE_READY) {
+	if (dongle->fw_state != XONE_DONGLE_FW_STATE_READY &&
+	    dongle->fw_state != XONE_DONGLE_FW_STATE_RESUME_FAILED) {
 		pr_debug("%s: Skipping radio resume", __func__);
 		return 0;
 	}
 
 	msleep(1500);
 
-	while ((urb = usb_get_from_anchor(&dongle->urbs_in_idle))) {
+	while (budget > 0) {
+		urb = usb_get_from_anchor(&dongle->urbs_in_idle);
+		if (!urb)
+			break;
+		budget--;
 		err = xone_dongle_submit_in(dongle, urb, GFP_KERNEL);
 		usb_free_urb(urb);
 		if (err)
-			return err;
+			goto err_stop;
+	}
+	if (!budget && !usb_anchor_empty(&dongle->urbs_in_idle)) {
+		err = -EIO;
+		goto err_stop;
 	}
 
 	msleep(1000);
 	err = xone_mt76_resume_radio(&dongle->mt);
 	if (err)
-		return err;
+		goto err_stop;
 
+	/* The last reads may have completed during the radio commands. */
+	if (usb_anchor_empty(&dongle->urbs_in_busy)) {
+		err = -EIO;
+		goto err_stop;
+	}
+
+	WRITE_ONCE(dongle->fw_state, XONE_DONGLE_FW_STATE_READY);
 	xone_dongle_restart_handshake_check(dongle);
 
 	return 0;
+
+err_stop:
+	/*
+	 * USB core may leave the interface bound after a resume error.
+	 * Keep clients and idle buffers for the next ordinary resume.
+	 * Finish queued events before stopping pairing and client writes.
+	 */
+	xone_dongle_stop_events(dongle);
+	mutex_lock(&dongle->pairing_lock);
+	spin_lock_irqsave(&dongle->out_lock, flags);
+	WRITE_ONCE(dongle->fw_state, XONE_DONGLE_FW_STATE_RESUME_FAILED);
+	spin_unlock_irqrestore(&dongle->out_lock, flags);
+	dongle->pairing = false;
+	mutex_unlock(&dongle->pairing_lock);
+	cancel_delayed_work_sync(&dongle->pairing_work);
+	cancel_delayed_work_sync(&dongle->pairing_scan_work);
+	usb_kill_anchored_urbs(&dongle->urbs_out_busy);
+
+	return err;
 }
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(6, 11, 0)

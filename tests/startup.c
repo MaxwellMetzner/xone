@@ -258,6 +258,10 @@ static void disconnect_during_retry(void)
 	printf("%s: 4 disconnects during retry passed\n", VARIANT);
 }
 
+#if !LEGACY
+#include "resume_cycle.c"
+#endif
+
 int main(void)
 {
 	int cases = 0, pending = 0, inflight = 0;
@@ -293,6 +297,9 @@ int main(void)
 	       VARIANT, races, windows);
 	assert(races == 408 && windows == (BASELINE ? 96 : 0));
 	cycles();
+#if !LEGACY
+	resume_cycles();
+#endif
 	retry_cases();
 	disconnect_during_retry();
 	assert(!sem_destroy(&paused) && !sem_destroy(&proceed));
