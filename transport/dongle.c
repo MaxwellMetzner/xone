@@ -1494,17 +1494,13 @@ static void xone_dongle_fw_load(struct work_struct *work)
 
 	err = xone_dongle_init_urbs_in(dongle, XONE_MT_EP_IN_CMD,
 				       XONE_DONGLE_LEN_CMD_PKT);
-	if (err) {
-		dongle->fw_state = XONE_DONGLE_FW_STATE_ERROR;
-		return;
-	}
+	if (err)
+		goto err_stop_input;
 
 	err = xone_dongle_init_urbs_in(dongle, XONE_MT_EP_IN_WLAN,
 				       XONE_DONGLE_LEN_WLAN_PKT);
-	if (err) {
-		dongle->fw_state = XONE_DONGLE_FW_STATE_ERROR;
-		return;
-	}
+	if (err)
+		goto err_stop_input;
 
 	for (int i = 0; i < 3; i++) {
 		err = xone_mt76_init_radio(mt);
@@ -1515,9 +1511,8 @@ static void xone_dongle_fw_load(struct work_struct *work)
 		msleep(500);
 	}
 	if (err) {
-		dongle->fw_state = XONE_DONGLE_FW_STATE_ERROR;
 		dev_err(mt->dev, "%s: init radio failed: %d\n", __func__, err);
-		return;
+		goto err_stop_input;
 	}
 
 	dongle->fw_state = XONE_DONGLE_FW_STATE_READY;
@@ -1543,6 +1538,12 @@ static void xone_dongle_fw_load(struct work_struct *work)
 			__func__, err);
 
 	xone_dongle_restart_handshake_check(dongle);
+	return;
+
+err_stop_input:
+	/* Suspend skips a failed load, so stop all submitted IN URBs here. */
+	usb_kill_anchored_urbs(&dongle->urbs_in_busy);
+	dongle->fw_state = XONE_DONGLE_FW_STATE_ERROR;
 }
 
 static int xone_dongle_init(struct xone_dongle *dongle)
@@ -1608,10 +1609,8 @@ static void xone_dongle_destroy(struct xone_dongle *dongle)
 		dongle->fw_state = XONE_DONGLE_FW_STATE_STOP_LOADING;
 	}
 
-	usb_kill_anchored_urbs(&dongle->urbs_in_busy);
-	/* cancel fw load before destroying workqueues to avoid use-after-free */
+	/* Wait for the firmware worker to finish submitting IN URBs. */
 	cancel_work_sync(&dongle->load_fw_work);
-	/* fw load may have submitted new IN URBs before it was cancelled */
 	usb_kill_anchored_urbs(&dongle->urbs_in_busy);
 	/* let pending events (which can arm the check) finish, then cancel it */
 	flush_workqueue(dongle->event_wq);
@@ -1896,12 +1895,8 @@ static int xone_dongle_reset_resume(struct usb_interface *intf)
 	if (dongle->fw_state < XONE_DONGLE_FW_STATE_ERROR)
 		dongle->fw_state = XONE_DONGLE_FW_STATE_STOP_LOADING;
 
-	usb_kill_anchored_urbs(&dongle->urbs_in_busy);
+	/* Wait for the firmware worker to finish submitting IN URBs. */
 	cancel_work_sync(&dongle->load_fw_work);
-	/*
-	 * If load_fw_work raced past the STOP_LOADING check and created
-	 * new URBs before cancel_work_sync returned, kill them now.
-	 */
 	usb_kill_anchored_urbs(&dongle->urbs_in_busy);
 	/*
 	 * Cancel the handshake check before draining: its timer can't queue

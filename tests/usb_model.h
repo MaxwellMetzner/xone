@@ -7,6 +7,14 @@
 #include <stdlib.h>
 
 typedef int gfp_t;
+#ifdef TEST_WORKER
+struct work_struct { int unused; };
+static void pause_submit(int index);
+static void before_drain(void);
+#else
+#define pause_submit(index) ((void)(index))
+#define before_drain() ((void)0)
+#endif
 struct urb;
 struct usb_anchor {
 	struct urb *entries[24];
@@ -20,9 +28,19 @@ struct urb {
 	bool flying;
 	void (*complete)(struct urb *);
 };
+#ifdef TEST_WORKER
+struct xone_mt76 { struct usb_device *udev; };
+#else
 struct xone_mt76 { void *udev; };
+#endif
 struct xone_dongle_client { int adapter; };
 struct xone_dongle {
+#ifdef TEST_WORKER
+	struct work_struct load_fw_work;
+	int client_count, pairing_scan_idx, last_wlan_rx;
+	bool pairing;
+	unsigned short product;
+#endif
 	struct usb_anchor urbs_in_busy, urbs_in_idle, urbs_out_busy, urbs_out_idle;
 	struct xone_mt76 mt;
 	enum xone_dongle_fw_state fw_state;
@@ -145,7 +163,8 @@ static void giveback(struct urb *u, int status)
 static int usb_submit_urb(struct urb *u, gfp_t flags)
 {
 	assert(!u->flying && u->refs > 0 && u->transfer_buffer);
-	if (++submissions == fail_submit)
+	pause_submit(++submissions);
+	if (submissions == fail_submit)
 		return -EPROTO;
 	u->flying = true;
 	u->refs++;
@@ -156,6 +175,7 @@ static int usb_submit_urb(struct urb *u, gfp_t flags)
 
 static void usb_kill_anchored_urbs(struct usb_anchor *a)
 {
+	before_drain();
 	while (a->count) {
 		struct urb *u = a->entries[a->count - 1];
 		if (u->flying) {
