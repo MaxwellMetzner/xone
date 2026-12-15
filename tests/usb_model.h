@@ -17,12 +17,16 @@ static void before_drain(void);
 #endif
 struct urb;
 struct usb_anchor {
-	struct urb *entries[24];
-	int count;
+	union {
+		struct { struct urb *entries[24]; int count; };
+		struct { struct urb *entries[24]; int count; } urb_list;
+	};
+	bool lock;
 };
 struct urb {
 	struct usb_anchor *anchor;
 	void *context, *transfer_buffer, *dev;
+	int pipe;
 	int transfer_buffer_length, transfer_dma, transfer_flags;
 	int refs, status;
 	bool flying;
@@ -59,6 +63,11 @@ struct usb_interface { struct xone_dongle data; };
 #define mutex_lock(...) ((void)0)
 #define mutex_unlock(...) ((void)0)
 #define usb_anchor_empty(a) (!(a)->count)
+#define XONE_MT_EP_IN_CMD 5
+#define XONE_MT_EP_IN_WLAN 4
+#define usb_pipeendpoint(pipe) (pipe)
+#define list_for_each_entry(u, list, field) \
+	for (int k = 0; k < (list)->count && ((u) = (list)->entries[k]); k++)
 #define GFP_KERNEL 0
 #define GFP_ATOMIC 1
 #define XONE_DONGLE_NUM_IN_URBS 12
@@ -117,6 +126,7 @@ static void *usb_alloc_coherent(void *dev, int len, gfp_t flags, int *dma)
 static void usb_fill_bulk_urb(struct urb *u, void *dev, int ep, void *buf,
 			      int len, void (*cb)(struct urb *), void *ctx)
 {
+	u->pipe = ep;
 	u->dev = dev;
 	u->context = ctx;
 	u->transfer_buffer = buf;

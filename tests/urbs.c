@@ -14,9 +14,9 @@ static int exercise(enum scenario mode, int n)
 	fail_buffer = mode == BUFFER ? n : 0;
 	fail_submit = mode == SUBMIT ? n : 0;
 	immediate = mode == FAST ? n : 0;
-	err = xone_dongle_init_urbs_in(d, 1, 16);
+	err = xone_dongle_init_urbs_in(d, XONE_MT_EP_IN_CMD, 16);
 	if (!err)
-		err = xone_dongle_init_urbs_in(d, 2, 32);
+		err = xone_dongle_init_urbs_in(d, XONE_MT_EP_IN_WLAN, 32);
 	if (mode == ALLOC || mode == BUFFER) {
 		assert(err == -ENOMEM);
 	} else if (mode == SUBMIT) {

@@ -11,8 +11,8 @@ static void audit(int position, int radio_errno, int early)
 	allocations = buffers = submissions = stranded = immediate = 0;
 	fail_submit = handshakes = radio_calls = 0;
 	resume_error = radio_errno;
-	assert(!xone_dongle_init_urbs_in(d, 1, 16));
-	assert(!xone_dongle_init_urbs_in(d, 2, 32));
+	assert(!xone_dongle_init_urbs_in(d, XONE_MT_EP_IN_CMD, 16));
+	assert(!xone_dongle_init_urbs_in(d, XONE_MT_EP_IN_WLAN, 32));
 	assert(submissions == 24 && live == 24 && coherent == 24);
 	usb_kill_anchored_urbs(&d->urbs_in_busy);
 	assert(d->urbs_in_idle.count == 24 && !d->urbs_in_busy.count);

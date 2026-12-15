@@ -38,9 +38,79 @@ static void flush_events(void)
 	pending_event = NULL;
 }
 
+static struct xone_dongle *target;
+
+static void lose_endpoint(void)
+{
+	if (!target)
+		return;
+	struct usb_anchor *a = &target->urbs_in_busy;
+	for (int i = a->count - 1; i >= 0 && losses; i--) {
+		if (a->entries[i]->pipe != endpoint)
+			continue;
+		giveback(a->entries[i], -ESHUTDOWN);
+		losses--;
+	}
+	assert(!losses);
+	target = NULL;
+}
+
+static void endpoint_cases(void)
+{
+	int count = 0;
+	const int pipes[] = { XONE_MT_EP_IN_CMD, XONE_MT_EP_IN_WLAN };
+
+	for (int wake = 0; wake <= 1; wake++) {
+		for (int pipe = 0; pipe < 2; pipe++) {
+			for (int n = 0; n <= 12; n++) {
+				struct usb_interface intf;
+				struct xone_dongle *d = setup(&intf);
+				bool lost = n == 12;
+
+				if (wake) {
+					dispatch(d);
+					assert(!xone_dongle_suspend(&intf, 0));
+				}
+				target = d;
+				endpoint = pipes[pipe];
+				losses = n;
+				if (wake) {
+					int ret = xone_dongle_resume(&intf);
+					assert(ret == (lost ? -EIO : 0));
+				} else {
+					dispatch(d);
+				}
+				assert(!target && !losses);
+				if (lost) {
+					assert(d->fw_state == (wake ?
+						XONE_DONGLE_FW_STATE_RESUME_FAILED :
+						XONE_DONGLE_FW_STATE_ERROR));
+					assert(!d->urbs_in_busy.count && !d->pairing);
+					assert(d->urbs_in_idle.count == 24);
+					if (wake) {
+						assert(!xone_dongle_suspend(&intf, 0));
+						assert(!xone_dongle_resume(&intf));
+					} else {
+						assert(!xone_dongle_reset_resume(&intf));
+						dispatch(d);
+					}
+					assert(d->urbs_in_busy.count == 24);
+				} else {
+					assert(d->urbs_in_busy.count == 24 - n);
+				}
+				assert(d->fw_state == XONE_DONGLE_FW_STATE_READY);
+				teardown(&intf);
+				count++;
+			}
+		}
+	}
+	printf("candidate: %d endpoint loss and recovery cases passed\n", count);
+}
+
 static int resume_radio(struct xone_mt76 *mt)
 {
 	resumes++;
+	lose_endpoint();
 	if (lose_reads) {
 		struct xone_dongle *d = lose_reads;
 
@@ -125,5 +195,6 @@ static void resume_cycles(void)
 		}
 		teardown(&intf);
 	}
+	endpoint_cases();
 	puts("candidate: 28 normal resume sequences with queued output passed");
 }

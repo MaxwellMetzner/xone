@@ -112,8 +112,6 @@ static int radio(void)
 } while (0)
 #define init_usb_anchor(a) assert(!(a)->count)
 #define container_of(w,t,f) ((t *)(w))
-#define XONE_MT_EP_IN_CMD 1
-#define XONE_MT_EP_IN_WLAN 2
 #define XONE_DONGLE_LEN_CMD_PKT 16
 #define XONE_DONGLE_LEN_WLAN_PKT 32
 #define dev_info(...) ((void)0)

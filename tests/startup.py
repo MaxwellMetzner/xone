@@ -20,7 +20,10 @@ def build(source, baseline, folder, flags, legacy=True):
     code += (root / "tests/startup.h").read_text()
     if not legacy:
         code += """
-static int resumes, resume_errno;
+static int resumes, resume_errno, endpoint, losses;
+static void lose_endpoint(void);
+#undef xone_mt76_init_radio
+#define xone_mt76_init_radio(...) (lose_endpoint(), radio())
 static struct xone_dongle *pending_event, *lose_reads;
 static void flush_events(void);
 static int resume_radio(struct xone_mt76 *mt);

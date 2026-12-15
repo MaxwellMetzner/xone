@@ -1334,6 +1334,41 @@ static int xone_dongle_submit_in(struct xone_dongle *dongle, struct urb *urb,
 	return err;
 }
 
+/*
+ * Both pipes are needed. Completions briefly disappear from the busy
+ * anchor while the HCD gives them back. Only count a pipe as lost when
+ * every request allocated to it has returned to idle. Startup and resume
+ * have finished submitting both banks before calling this helper.
+ */
+static bool xone_dongle_input_lost(struct xone_dongle *dongle)
+{
+	struct usb_anchor *idle = &dongle->urbs_in_idle;
+	unsigned int cmd = 0, wlan = 0;
+	unsigned long flags;
+	struct urb *urb;
+
+	spin_lock_irqsave(&idle->lock, flags);
+	list_for_each_entry(urb, &idle->urb_list, anchor_list) {
+		switch (usb_pipeendpoint(urb->pipe)) {
+		case XONE_MT_EP_IN_CMD:
+			cmd++;
+			break;
+		case XONE_MT_EP_IN_WLAN:
+			wlan++;
+			break;
+		}
+	}
+	spin_unlock_irqrestore(&idle->lock, flags);
+
+	if (cmd < XONE_DONGLE_NUM_IN_URBS && wlan < XONE_DONGLE_NUM_IN_URBS)
+		return false;
+
+	dev_err(dongle->mt.dev, "%s: no input on endpoint(s) %s%s\n",
+		__func__, cmd == XONE_DONGLE_NUM_IN_URBS ? "cmd " : "",
+		wlan == XONE_DONGLE_NUM_IN_URBS ? "wlan" : "");
+	return true;
+}
+
 static void xone_dongle_complete_in(struct urb *urb)
 {
 	struct xone_dongle *dongle = urb->context;
@@ -1552,6 +1587,9 @@ static void xone_dongle_fw_load(struct work_struct *work)
 		dev_err(mt->dev, "%s: init radio failed: %d\n", __func__, err);
 		goto err_stop_input;
 	}
+
+	if (xone_dongle_input_lost(dongle))
+		goto err_stop_input;
 
 	dongle->fw_state = XONE_DONGLE_FW_STATE_READY;
 
@@ -1852,8 +1890,7 @@ static int xone_dongle_resume(struct usb_interface *intf)
 	if (err)
 		goto err_stop;
 
-	/* The last reads may have completed during the radio commands. */
-	if (usb_anchor_empty(&dongle->urbs_in_busy)) {
+	if (xone_dongle_input_lost(dongle)) {
 		err = -EIO;
 		goto err_stop;
 	}
