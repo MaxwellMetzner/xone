@@ -1,10 +1,14 @@
 # xone for Steam Deck (experimental)
 
-This branch is MaxwellMetzner's independent, AI-assisted driver experiment. It builds on [dlundqvist/xone at 80d3cfa](https://github.com/dlundqvist/xone/tree/80d3cfa58ecef6324110281f17b01abd40393601), derived from [medusalix/xone](https://github.com/medusalix/xone). It is unaffiliated with those maintainers or Valve. Keep reports and changes in this fork. No upstream pull request is planned.
+**What changed?** This fork of [dlundqvist/xone](https://github.com/dlundqvist/xone/tree/80d3cfa58ecef6324110281f17b01abd40393601) changes how the Xbox Wireless adapter driver handles failed USB requests, disconnects during firmware loading and errors after the Steam Deck wakes.
+
+**Why a fork?** I used AI to generate code and chose to maintain and test these kernel changes here instead of submitting an upstream pull request.
 
 **Status.** The changes have desktop tests and a SteamOS kernel build check. The Deck's observed gameplay and sleep results used the stock driver. The modified driver has not undergone a live installation, rollback or latency trial. The intermittent radio initialization error after some deep sleeps remains unresolved.
 
-## What changed
+## Driver changes
+
+This independent fork builds on dlundqvist's work at `80d3cfa`, derived from [medusalix/xone](https://github.com/medusalix/xone). It is unaffiliated with those maintainers or Valve.
 
 - Return failed USB input requests to the idle pool and drain input after partial startup.
 - Wait for the firmware worker during teardown and stop retries when the USB object is detached.
